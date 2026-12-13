@@ -578,13 +578,9 @@
         // Connection Pool: camPool[id] = { pc, videoEl, candidateQueue, isStreaming, muteTimeout, receiverId }
         const camPool = {};
 
-        // Robust RTC Configuration with STUN for LAN/Wi-Fi mDNS discovery
+        // Local sanctuary LAN / 5 GHz Wi-Fi direct ICE (no external STUN dependency)
         const rtcConfig = {
-            iceServers: [
-                { urls: 'stun:stun.l.google.com:19302' },
-                { urls: 'stun:stun1.l.google.com:19302' },
-                { urls: 'stun:stun2.l.google.com:19302' }
-            ]
+            iceServers: []
         };
 
         // Pre-create or retrieve camera video element in stack
@@ -821,11 +817,11 @@
                         clearTimeout(camPool[id]?.muteTimeout);
                         if (camPool[id]) {
                             camPool[id].muteTimeout = setTimeout(() => {
-                                if (track.readyState === 'ended' || track.muted) {
+                                if (track.readyState === 'ended' || (track.muted && ['disconnected', 'failed', 'closed'].includes(pc.iceConnectionState))) {
                                     console.warn(`[OBS WebRTC] Camera ${id} track muted timeout -> Signal lost`);
                                     handleCameraSignalLoss(id);
                                 }
-                            }, 600);
+                            }, 2500);
                         }
                     };
 

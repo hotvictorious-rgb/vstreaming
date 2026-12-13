@@ -919,10 +919,7 @@
         const conflictScreen = document.getElementById('conflict-screen');
 
         const rtcConfig = {
-            iceServers: [
-                { urls: 'stun:stun.l.google.com:19302' },
-                { urls: 'stun:stun1.l.google.com:19302' }
-            ]
+            iceServers: [] // Local sanctuary LAN / 5 GHz Wi-Fi direct ICE (no external STUN dependency)
         };
 
         function switchCameraChannel(newId) {
@@ -1148,6 +1145,7 @@
 
                 localStream = videoStream;
                 videoEl.srcObject = localStream;
+                applyOptimalCameraControls(localStream);
                 initZoomCapabilities();
                 checkOrientation();
                 if (!ws) {
@@ -1262,6 +1260,121 @@
             };
         }
 
+        // Apply continuous autofocus / exposure / white-balance & motion hint when supported
+        async function applyOptimalCameraControls(stream) {
+            if (!stream) return;
+            const vTrack = stream.getVideoTracks()[0];
+            if (!vTrack) return;
+            try {
+                if ('contentHint' in vTrack) vTrack.contentHint = 'motion';
+            } catch (e) {}
+            try {
+                const caps = vTrack.getCapabilities ? vTrack.getCapabilities() : {};
+                const advanced = {};
+                if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+                    advanced.focusMode = 'continuous';
+                }
+                if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) {
+                    advanced.exposureMode = 'continuous';
+                }
+                if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('continuous')) {
+                    advanced.whiteBalanceMode = 'continuous';
+                }
+                if (Object.keys(advanced).length > 0) {
+                    await vTrack.applyConstraints({ advanced: [advanced] });
+                    console.log('[Camera] Applied continuous focus/exposure controls:', advanced);
+                }
+            } catch (e) {
+                console.warn('[Camera] Continuous focus/exposure notice:', e.message);
+            }
+        }
+
+        // Prefer Hardware H.264 Codec (sharp, low-heat mobile encoding) with safe fallback
+        function preferHardwareH264(pc) {
+            try {
+                if (!RTCRtpSender.getCapabilities) return;
+                const caps = RTCRtpSender.getCapabilities('video');
+                if (!caps || !caps.codecs) return;
+                const h264Codecs = caps.codecs.filter(c => c.mimeType && c.mimeType.toLowerCase() === 'video/h264');
+                const otherCodecs = caps.codecs.filter(c => !c.mimeType || c.mimeType.toLowerCase() !== 'video/h264');
+                if (h264Codecs.length === 0) return;
+                const ordered = [...h264Codecs, ...otherCodecs];
+                pc.getTransceivers().forEach(t => {
+                    if (t.sender && t.sender.track && t.sender.track.kind === 'video' && typeof t.setCodecPreferences === 'function') {
+                        t.setCodecPreferences(ordered);
+                    }
+                });
+            } catch (e) {
+                console.warn('[WebRTC] H.264 preference fallback:', e.message);
+            }
+        }
+
+        // Dual-Tier Video Sender Tuning:
+        // - OBS Program receives full sharp HD (maintain-resolution, up to 5 Mbps)
+        // - Director Multiview Preview receives lightweight 15fps scaled feed (~700 kbps)
+        async function configureVideoSenderParameters(pc, isDirectorPreview) {
+            try {
+                const senders = pc.getSenders();
+                for (const sender of senders) {
+                    if (!sender.track || sender.track.kind !== 'video') continue;
+                    const params = sender.getParameters();
+                    if (!params.encodings || params.encodings.length === 0) {
+                        params.encodings = [{}];
+                    }
+                    if (isDirectorPreview) {
+                        params.degradationPreference = 'balanced';
+                        params.encodings[0].maxBitrate = 700000;
+                        params.encodings[0].maxFramerate = 15;
+                        params.encodings[0].scaleResolutionDownBy = 2.0;
+                    } else {
+                        params.degradationPreference = 'maintain-resolution';
+                        params.encodings[0].maxBitrate = (currentProfile === '1080p') ? 5000000 : 3200000;
+                        params.encodings[0].maxFramerate = 30;
+                        params.encodings[0].scaleResolutionDownBy = 1.0;
+                    }
+                    await sender.setParameters(params);
+                }
+            } catch (e) {
+                console.warn('[WebRTC] Sender parameter tuning notice:', e.message);
+            }
+        }
+
+        // Add SDP start/min bitrate hints so OBS video starts sharp immediately instead of ~300 kbps
+        function boostVideoBitrateSdp(sdp, isDirectorPreview) {
+            if (!sdp) return sdp;
+            const startKbps = isDirectorPreview ? 500 : 2500;
+            const minKbps = isDirectorPreview ? 250 : 1200;
+            const maxKbps = isDirectorPreview ? 800 : (currentProfile === '1080p' ? 5500 : 3500);
+            const lines = sdp.split('\r\n');
+            const out = [];
+            let inVideo = false;
+            let addedBandwidth = false;
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+                if (line.startsWith('m=video ')) {
+                    inVideo = true;
+                    addedBandwidth = false;
+                    out.push(line);
+                    continue;
+                }
+                if (line.startsWith('m=')) {
+                    inVideo = false;
+                }
+                if (inVideo && !addedBandwidth && line.startsWith('c=')) {
+                    out.push(line);
+                    out.push(`b=AS:${maxKbps}`);
+                    addedBandwidth = true;
+                    continue;
+                }
+                if (inVideo && line.startsWith('a=fmtp:') && !line.includes('x-google-start-bitrate')) {
+                    out.push(`${line};x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`);
+                    continue;
+                }
+                out.push(line);
+            }
+            return out.join('\r\n');
+        }
+
         // WebRTC: Create Offer for an OBS / Director Receiver
         async function createPeerConnection(receiverId, isAudioOnly = false) {
             if (peerConnections[receiverId]) {
@@ -1273,6 +1386,8 @@
             peerConnections[receiverId] = pc;
 
             const isAudioReceiver = !!isAudioOnly || receiverId.startsWith('obs_audio_');
+            const isDirectorPreview = receiverId.startsWith('director_');
+
             if (isAudioReceiver) {
                 // Dedicated OBS Audio Receiver: add ONLY audio track (Zero extra video encoder load!)
                 const audioStream = micStream || localStream;
@@ -1282,6 +1397,8 @@
                 if (localStream) {
                     localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
                 }
+                preferHardwareH264(pc);
+                await configureVideoSenderParameters(pc, isDirectorPreview);
             }
 
             pc.onicecandidate = (event) => {
@@ -1296,7 +1413,10 @@
             };
 
             const offer = await pc.createOffer();
-            const sdp = boostOpusSdp(offer.sdp);
+            let sdp = boostOpusSdp(offer.sdp);
+            if (!isAudioReceiver) {
+                sdp = boostVideoBitrateSdp(sdp, isDirectorPreview);
+            }
             await pc.setLocalDescription({ type: offer.type, sdp });
 
             ws.send(JSON.stringify({

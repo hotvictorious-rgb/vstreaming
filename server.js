@@ -28,7 +28,7 @@ let selectedInterfaceName = null;
 function getAvailableNetworkInterfaces() {
     const interfaces = os.networkInterfaces();
     const result = [];
-    const virtualKeywords = ['virtual', 'vbox', 'vmnet', 'vethernet', 'wsl', 'docker', 'hyper-v', 'tailscale', 'zerotier', 'hamachi', 'loopback', 'teredo', 'npcap'];
+    const virtualKeywords = ['virtual', 'vbox', 'vmnet', 'vethernet', 'wsl', 'docker', 'hyper-v', 'tailscale', 'zerotier', 'hamachi', 'loopback', 'teredo', 'npcap', 'hotspotshield', 'wintun', 'wireguard', 'nordlynx', 'openvpn'];
 
     for (const name of Object.keys(interfaces)) {
         for (const iface of interfaces[name]) {
@@ -116,6 +116,12 @@ const storage = multer.diskStorage({
     destination: (req, file, cb) => cb(null, assetsDir),
     filename: (req, file, cb) => {
         const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
+        try {
+            const existing = fs.readdirSync(assetsDir).filter(f => f.startsWith('church_flier.'));
+            existing.forEach(f => {
+                try { fs.unlinkSync(path.join(assetsDir, f)); } catch (e) {}
+            });
+        } catch (e) {}
         cb(null, 'church_flier' + ext);
     }
 });
@@ -828,7 +834,8 @@ function setupWebSocket(wss) {
         let peerCamId = null;
 
         ws.isAlive = true;
-        ws.on('pong', () => { ws.isAlive = true; });
+        ws.missedPings = 0;
+        ws.on('pong', () => { ws.isAlive = true; ws.missedPings = 0; });
 
         ws.on('message', async (message) => {
             try {
@@ -1304,13 +1311,18 @@ function setupWebSocket(wss) {
     });
 }
 
-// Reliable WebSocket Heartbeat (Ping every 4000ms; terminates dead sockets cleanly)
+// Reliable WebSocket Heartbeat (Ping every 4000ms; terminates after 3 missed pongs = 12s grace for Wi-Fi jitter)
 setInterval(() => {
     [wssHttp, wssHttps].forEach(wss => {
         wss.clients.forEach(ws => {
             if (ws.isAlive === false) {
-                console.warn(`[Heartbeat Timeout] Terminating inactive socket for role=${ws.role}, camId=${ws.camId}`);
-                return ws.terminate();
+                ws.missedPings = (ws.missedPings || 0) + 1;
+                if (ws.missedPings >= 3) {
+                    console.warn(`[Heartbeat Timeout] Terminating inactive socket after 3 missed pongs for role=${ws.role}, camId=${ws.camId}`);
+                    return ws.terminate();
+                }
+            } else {
+                ws.missedPings = 0;
             }
             ws.isAlive = false;
             try { ws.ping(); } catch (e) {}

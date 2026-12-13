@@ -1461,10 +1461,7 @@ God in three Persons, blessed Trinity!</textarea>
 
             directorCandidateQueues[camId] = [];
             const pc = new RTCPeerConnection({
-                iceServers: [
-                    { urls: 'stun:stun.l.google.com:19302' },
-                    { urls: 'stun:stun1.l.google.com:19302' }
-                ]
+                iceServers: []
             });
             peerConnections[camId] = pc;
 
@@ -1528,6 +1525,48 @@ God in three Persons, blessed Trinity!</textarea>
 
         
         // =====================================================================
+        // Live WebRTC Quality Monitor (displays FPS, resolution, and bitrate on each camera card)
+        const prevVideoBytes = {};
+        setInterval(async () => {
+            for (const id of Object.keys(peerConnections)) {
+                const pc = peerConnections[id];
+                const statusEl = document.getElementById(`status-${id}`);
+                if (!pc || pc.connectionState === 'closed' || !statusEl) continue;
+
+                let statBadge = document.getElementById(`net-stat-${id}`);
+                if (!statBadge && statusEl.parentElement) {
+                    statBadge = document.createElement('span');
+                    statBadge.id = `net-stat-${id}`;
+                    statBadge.style.cssText = 'font-size: 11px; font-weight: 700; color: #38bdf8; margin-left: 6px; opacity: 0.9;';
+                    statusEl.parentElement.insertBefore(statBadge, statusEl);
+                }
+
+                try {
+                    const stats = await pc.getStats();
+                    let found = false;
+                    stats.forEach(report => {
+                        if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                            found = true;
+                            const now = report.timestamp || performance.now();
+                            const bytes = report.bytesReceived || 0;
+                            const prev = prevVideoBytes[id];
+                            let kbpsText = '';
+                            if (prev && now > prev.ts) {
+                                const kbps = Math.round(((bytes - prev.bytes) * 8) / (now - prev.ts));
+                                kbpsText = kbps >= 1000 ? `${(kbps / 1000).toFixed(1)}M` : `${kbps}k`;
+                            }
+                            prevVideoBytes[id] = { bytes, ts: now };
+                            const fps = report.framesPerSecond ? `${Math.round(report.framesPerSecond)}fps` : '';
+                            const h = report.frameHeight ? `${report.frameHeight}p` : '';
+                            const label = [h, fps, kbpsText].filter(Boolean).join(' • ');
+                            if (statBadge) statBadge.innerText = label ? `📶 ${label}` : '';
+                        }
+                    });
+                    if (!found && statBadge) statBadge.innerText = '';
+                } catch (e) {}
+            }
+        }, 2500);
+
         // LIVE LOWER-THIRDS & SCRIPTURES CONTROLLER (PHASE 1)
         // =====================================================================
         let currentActiveGraphicsTab = 'speaker';
@@ -2767,10 +2806,7 @@ God in three Persons, blessed Trinity!</textarea>
 
             intercomCandidateQueues[targetId] = [];
             const pc = new RTCPeerConnection({
-                iceServers: [
-                    { urls: 'stun:stun.l.google.com:19302' },
-                    { urls: 'stun:stun1.l.google.com:19302' }
-                ]
+                iceServers: []
             });
             intercomPeers[targetId] = pc;
 
