@@ -1417,7 +1417,12 @@
             if (!isAudioReceiver) {
                 sdp = boostVideoBitrateSdp(sdp, isDirectorPreview);
             }
-            await pc.setLocalDescription({ type: offer.type, sdp });
+            try {
+                await pc.setLocalDescription({ type: offer.type, sdp });
+            } catch (sdpErr) {
+                console.warn('[WebRTC] Modified SDP fallback to default offer:', sdpErr.message);
+                await pc.setLocalDescription(offer);
+            }
 
             ws.send(JSON.stringify({
                 type: 'offer',
